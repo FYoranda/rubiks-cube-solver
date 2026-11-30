@@ -159,7 +159,15 @@ const PARITY_MOVE = [
 const MOVES2 = [0, 1, 2, 4, 7, 9, 10, 11, 13, 16];
 const IN_MOVES2 = new Uint8Array(18);
 for (const m of MOVES2) IN_MOVES2[m] = 1;
+const P1_FACES = [0, 1, 2, 3, 4, 5];
+const P1_POW = [0, 1, 2];
 const NEXT1 = Array.from({ length: 7 }, (_, last) => {
+  const out = [];
+  for (const face of P1_FACES) if (last === 6 || (face !== last && face !== last - 3)) for (const p of P1_POW) out.push(face * 3 + p);
+  return Int8Array.from(out);
+});
+// phase 1: static order chosen by dist1 at this node, no full sort
+const NEXT1_PLAIN = Array.from({ length: 7 }, (_, last) => {
   const out = [];
   for (let face = 0; face < 6; face++) if (last === 6 || (face !== last && face !== last - 3)) for (let p = 0; p < 3; p++) out.push(face * 3 + p);
   return Int8Array.from(out);
@@ -310,8 +318,9 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
   const parity0 = cornerParity(cube);
   const urftodlf0 = COORD.URFtoDLF.get(cube), urtoul0 = COORD.URtoUL.get(cube), ubtodf0 = COORD.UBtoDF.get(cube);
   const path = new Int8Array(64);
-  const CM = new Int32Array(64 * 18), CH = new Int32Array(64 * 18);
-  const PM = new Int32Array(64 * 18), PH = new Int32Array(64 * 18), PC = new Int32Array(64 * 18), PS = new Int32Array(64 * 18), PP = new Int32Array(64 * 18), PD = new Int32Array(64 * 18);
+  const CM = new Int32Array(64 * 27), CH = new Int32Array(64 * 27);
+  const PM = new Int32Array(64 * 27), PH = new Int32Array(64 * 27), PC = new Int32Array(64 * 27), PS = new Int32Array(64 * 27), PP = new Int32Array(64 * 27), PD = new Int32Array(64 * 27);
+  const CF = new Int32Array(64 * 27), CT = new Int32Array(64 * 27), CS = new Int32Array(64 * 27);
   let spent = 0, stop = false, p2spent = 0, cur = bestLen, hitD1 = 99, startD1 = 0;
 
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last) {
@@ -319,18 +328,11 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
     if (++p2spent > cap) return false;
     if (togo === 0) return dist2(urtodf, urftodlf, frtobr, parity) === 0;
     if (dist2(urtodf, urftodlf, frtobr, parity) > togo) return false;
-    const next = NEXT2[last], n = next.length, o = depth * 18;
-    for (let k = 0; k < n; k++) {
+    const next = NEXT2[last];
+    for (let k = 0; k < next.length; k++) {
       const m = next[k];
-      const d = T.URtoDF[urtodf * 18 + m], c = T.URFtoDLF[urftodlf * 18 + m], s = T.FRtoBR[frtobr * 18 + m], p = PARITY_MOVE[parity][m];
-      const h = dist2(d, c, s, p);
-      let j = k;
-      while (j > 0 && PH[o + j - 1] > h) { PH[o + j] = PH[o + j - 1]; PM[o + j] = PM[o + j - 1]; PC[o + j] = PC[o + j - 1]; PS[o + j] = PS[o + j - 1]; PP[o + j] = PP[o + j - 1]; PD[o + j] = PD[o + j - 1]; j--; }
-      PH[o + j] = h; PM[o + j] = m; PC[o + j] = c; PS[o + j] = s; PP[o + j] = p; PD[o + j] = d;
-    }
-    for (let k = 0; k < n; k++) {
-      path[depth] = PM[o + k];
-      if (phase2(depth + 1, togo - 1, PD[o + k], PC[o + k], PS[o + k], PP[o + k], (PM[o + k] / 3) | 0)) return true;
+      path[depth] = m;
+      if (phase2(depth + 1, togo - 1, T.URtoDF[urtodf * 18 + m], T.URFtoDLF[urftodlf * 18 + m], T.FRtoBR[frtobr * 18 + m], PARITY_MOVE[parity][m], (m / 3) | 0)) return true;
       if (stop || p2spent > cap) return false;
     }
     return false;
@@ -348,7 +350,7 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
     const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
     const d2min = dist2(urtodf, urftodlf, frtobr, parity);
     if (d1 + d2min >= cur) return;
-    let c2 = 250;
+    let c2 = 3000;
     for (let d2 = d2min; d1 + d2 < cur; d2++) {
       p2spent = 0; cap = c2;
       if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
@@ -358,7 +360,7 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
         return;
       }
       if (stop) return;
-      c2 = c2 * 6 > 30000 ? 30000 : c2 * 6;
+      c2 = c2 * 4 > 40000 ? 40000 : c2 * 4;
     }
   }
 
@@ -368,7 +370,7 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
     if (dist1(flip, twist, slice) > togo) return;
     const next = NEXT1[last];
     // children in ascending order of dist1: joins that can finish short come first
-    const n = next.length, off = depth * 18;
+    const n = next.length, off = depth * 27;
     for (let k = 0; k < n; k++) CM[off + k] = next[k];
     if (rot && depth === 0) { const r = rot % n; for (let k = 0; k < r; k++) CM[off + n + k] = CM[off + k]; for (let k = 0; k < n - r; k++) CM[off + k] = CM[off + r + k]; for (let k = 0; k < r; k++) CM[off + n - r + k] = CM[off + n + k]; }
     if (seed) for (let k = n - 1; k > 0; k--) { const j = rnd() % (k + 1); const t = CM[off + k]; CM[off + k] = CM[off + j]; CM[off + j] = t; }
@@ -377,13 +379,13 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
       const f2 = T.flip[flip * 18 + m], t2 = T.twist[twist * 18 + m], s2 = (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0;
       const h = dist1(f2, t2, s2);
       let j = k;
-      while (j > 0 && CH[off + j - 1] > h) { CH[off + j] = CH[off + j - 1]; CM[off + j] = CM[off + j - 1]; j--; }
-      CH[off + j] = h; CM[off + j] = m;
+      while (j > 0 && CH[off + j - 1] > h) { CH[off + j] = CH[off + j - 1]; CM[off + j] = CM[off + j - 1]; CF[off + j] = CF[off + j - 1]; CT[off + j] = CT[off + j - 1]; CS[off + j] = CS[off + j - 1]; j--; }
+      CH[off + j] = h; CM[off + j] = m; CF[off + j] = f2; CT[off + j] = t2; CS[off + j] = s2;
     }
     for (let k = 0; k < n; k++) {
       const m = CM[off + k];
       path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flip[flip * 18 + m], T.twist[twist * 18 + m], (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
+      phase1(depth + 1, togo - 1, CF[off + k], CT[off + k], CS[off + k], (m / 3) | 0);
       if (stop) return;
     }
   }
@@ -457,9 +459,9 @@ function cleanup(cube, moves) {
     if (out.length) {
       const lastM = out[out.length - 1];
       if (((lastM / 3) | 0) === face) {
-        const p = (lastM % 3 + m % 3 + 1) % 4;
         out.pop();
-        if (p !== 0) out.push(face * 3 + (p - 1));
+        const q = (lastM % 3 + 1 + m % 3 + 1) % 4;   // quarter turns, mod 4
+        if (q !== 0) out.push(face * 3 + q - 1);
         continue;
       }
     }
@@ -469,7 +471,7 @@ function cleanup(cube, moves) {
 }
 
 // ---------------------------------------------------------------- driver
-const TOTAL_NODES = Number(process.env.TOTAL ?? 160) * 1e6;
+const TOTAL_NODES = Number(process.env.TOTAL ?? 80) * 1e6;
 const CAP = Number(process.env.CAP ?? 20000);
 
 initTables();
@@ -486,12 +488,8 @@ function solveCube(cube) {
   const dbg = (tag, n) => { used += n; if (process.env.DEBUG) console.error(`  ${tag} ${n}`); };
 
   // a first solution: cheap greedy walk, then (only if that fails) a real search
-  const seedB = Number(process.env.SEEDB ?? 40) * 1e6;
+  const seedB = Math.floor(share * Number(process.env.SEEDF ?? 1));
   dbg('seed', refine(cube, 22, Math.min(seedB, share - used), cap, take));
-  for (const b of [8e6]) {
-    if (best) break;
-    dbg('seed', refine(cube, 22, Math.min(b, share - used), cap, take));
-  }
   // shorten: aim one move under the best, then refine freely
   for (let round = 0; round < Number(process.env.ROUNDS ?? 0) && best && best.length > 14; round++) {
     const room = share - used;
@@ -501,12 +499,15 @@ function solveCube(cube) {
     dbg('target', search(cube, target, Math.floor(room * (Number(process.env.TFRAC ?? 50) / 100)), target - Number(process.env.WLO ?? 8), target - Number(process.env.WHI ?? 6), cap, (mv) => { got = mv; }));
     if (got) take(got); else break;
   }
-  for (let pass = 0; pass < Number(process.env.PASSES ?? 1); pass++) {
+  if (!best) { dbg('retry', refine(cube, 24, 8e6, 200000, take)); }
+  if (!best) { dbg('retry2', refine(cube, 26, 30e6, 1e6, take)); }
+  const passes = Number(process.env.PASSES ?? 1);
+  for (let pass = 0; pass < passes; pass++) {
     const room = share - used;
     if (!best || room < 300e3) break;
-    dbg('refine', refine(cube, best.length, Math.floor(room / (Number(process.env.PASSES ?? 1) - pass)), cap, take, 0, pass));
+    dbg('refine', refine(cube, best.length, Math.floor(room / (passes - pass)), cap, take, 0, pass));
   }
-  if (!best) dbg('last', refine(cube, 23, Math.max(20e6, room), 800, take));
+  if (!best) dbg('last', refine(cube, 26, Math.max(30e6, share - used), 1e6, take));
   pool.left -= used;
   pool.cubes--;
   return best;
@@ -518,9 +519,13 @@ for (const id of ids) {
   mkdirSync(join(O, id), { recursive: true });
   let text = '\n';
   if (cube) {
-    const moves = cleanup(cube, solveCube(cube));
+    let moves = cleanup(cube, solveCube(cube));
+    for (let tries = 0; tries < 2 && !cube.clone().apply(moves).isSolved(); tries++) {
+      moves = cleanup(cube, solveCube(cube));
+    }
     if (!cube.clone().apply(moves).isSolved() && process.env.DEBUG) console.error(`${id}: NOT SOLVED`);
     text = moves.map(moveName).join(' ') + '\n';
   }
   writeFileSync(join(O, id, 'solution.txt'), text);
 }
+if (process.env.DEBUG) console.error('pool left', pool.left);
