@@ -250,6 +250,8 @@ function search(cube, target, budget, d1lo, d1hi, cap, onFound) {
   const parity0 = cornerParity(cube);
   const urftodlf0 = COORD.URFtoDLF.get(cube), urtoul0 = COORD.URtoUL.get(cube), ubtodf0 = COORD.UBtoDF.get(cube);
   const path = new Int8Array(64);
+  const CM = new Int32Array(64 * 27), CH = new Int32Array(64 * 27);
+  const CF = new Int32Array(64 * 27), CT = new Int32Array(64 * 27), CS = new Int32Array(64 * 27);
   let spent = 0, stop = false, p2spent = 0;
 
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last) {
@@ -289,10 +291,19 @@ function search(cube, target, budget, d1lo, d1hi, cap, onFound) {
     if (togo === 0) { if (dist1(flip, twist, slice) === 0 && (depth === 0 || !IN_MOVES2[path[depth - 1]])) join(depth); return; }
     if (dist1(flip, twist, slice) > togo) return;
     const next = NEXT1[last];
-    for (let k = 0; k < next.length; k++) {
+    const n = next.length, off = depth * 27;
+    for (let k = 0; k < n; k++) {
       const m = next[k];
+      const f2 = T.flip[flip * 18 + m], t2 = T.twist[twist * 18 + m], s2 = (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0;
+      const h = dist1(f2, t2, s2);
+      let j = k;
+      while (j > 0 && CH[off + j - 1] > h) { CH[off + j] = CH[off + j - 1]; CM[off + j] = CM[off + j - 1]; CF[off + j] = CF[off + j - 1]; CT[off + j] = CT[off + j - 1]; CS[off + j] = CS[off + j - 1]; j--; }
+      CH[off + j] = h; CM[off + j] = m; CF[off + j] = f2; CT[off + j] = t2; CS[off + j] = s2;
+    }
+    for (let k = 0; k < n; k++) {
+      const m = CM[off + k];
       path[depth] = m;
-      phase1(depth + 1, togo - 1, T.flip[flip * 18 + m], T.twist[twist * 18 + m], (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0, (m / 3) | 0);
+      phase1(depth + 1, togo - 1, CF[off + k], CT[off + k], CS[off + k], (m / 3) | 0);
       if (stop) return;
     }
   }
@@ -491,6 +502,7 @@ function solveCube(cube) {
     const target = best.length - 1;
     let got = null;
     dbg('target', search(cube, target, Math.floor(room * (Number(process.env.TFRAC ?? 50) / 100)), target - Number(process.env.WLO ?? 8), target - Number(process.env.WHI ?? 6), cap, (mv) => { got = mv; }));
+    if (process.env.DEBUG) console.error(`    target ${target} -> ${got ? got.length : 'NONE'} (room ${room})`);
     if (got) take(got); else break;
   }
   if (!best) { dbg('retry', refine(cube, 24, 8e6, 200000, take)); }
