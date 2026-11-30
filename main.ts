@@ -217,7 +217,7 @@ function initTables() {
       T.merge[x * 336 + y] = v === -1 ? -1 : COORD.URtoDF.get(b);
     }
   }
-  T.tf = pruningTable(N_FLIP * N_TWIST, (i, m) => T.flip[((i / N_TWIST) | 0) * 18 + m] * N_TWIST + T.twist[(i % N_TWIST) * 18 + m]);
+  if (process.env.TF !== '0') T.tf = pruningTable(N_FLIP * N_TWIST, (i, m) => T.flip[((i / N_TWIST) | 0) * 18 + m] * N_TWIST + T.twist[(i % N_TWIST) * 18 + m]);
   T.sliceTwist = pruningTable(N_SLICE1 * N_TWIST, (i, m) => T.twist[((i / N_SLICE1) | 0) * 18 + m] * N_SLICE1 + ((T.FRtoBR[(i % N_SLICE1) * 24 * 18 + m] / 24) | 0));
   T.sliceFlip = pruningTable(N_SLICE1 * N_FLIP, (i, m) => T.flip[((i / N_SLICE1) | 0) * 18 + m] * N_SLICE1 + ((T.FRtoBR[(i % N_SLICE1) * 24 * 18 + m] / 24) | 0));
   T.sliceURFtoDLFParity = pruningTable(N_SLICE2 * N_URFtoDLF * 2, (i, m) => {
@@ -301,25 +301,36 @@ function search(cube, target, budget, d1lo, d1hi, cap, onFound) {
 }
 
 // Best-first-ish improvement: phase 2 tries every depth from its lower bound, bounded by the current best.
-function refine(cube, bestLen, budget, cap, onFound) {
+function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
+  let cap = capIn;
+  let rs = (seed * 2654435761 + 12345) >>> 0 || 7;
+  const rnd = () => { rs ^= rs << 13; rs >>>= 0; rs ^= rs >>> 17; rs ^= rs << 5; rs >>>= 0; return rs; };
   const flip0 = COORD.flip.get(cube), twist0 = COORD.twist.get(cube);
   const frtobr0 = COORD.FRtoBR.get(cube), slice0 = (frtobr0 / 24) | 0;
   const parity0 = cornerParity(cube);
   const urftodlf0 = COORD.URFtoDLF.get(cube), urtoul0 = COORD.URtoUL.get(cube), ubtodf0 = COORD.UBtoDF.get(cube);
   const path = new Int8Array(64);
   const CM = new Int32Array(64 * 18), CH = new Int32Array(64 * 18);
-  let spent = 0, stop = false, p2spent = 0, cur = bestLen;
+  const PM = new Int32Array(64 * 18), PH = new Int32Array(64 * 18), PC = new Int32Array(64 * 18), PS = new Int32Array(64 * 18), PP = new Int32Array(64 * 18), PD = new Int32Array(64 * 18);
+  let spent = 0, stop = false, p2spent = 0, cur = bestLen, hitD1 = 99, startD1 = 0;
 
   function phase2(depth, togo, urtodf, urftodlf, frtobr, parity, last) {
     if (++spent > budget) { stop = true; return false; }
     if (++p2spent > cap) return false;
     if (togo === 0) return dist2(urtodf, urftodlf, frtobr, parity) === 0;
     if (dist2(urtodf, urftodlf, frtobr, parity) > togo) return false;
-    const next = NEXT2[last];
-    for (let k = 0; k < next.length; k++) {
+    const next = NEXT2[last], n = next.length, o = depth * 18;
+    for (let k = 0; k < n; k++) {
       const m = next[k];
-      path[depth] = m;
-      if (phase2(depth + 1, togo - 1, T.URtoDF[urtodf * 18 + m], T.URFtoDLF[urftodlf * 18 + m], T.FRtoBR[frtobr * 18 + m], PARITY_MOVE[parity][m], (m / 3) | 0)) return true;
+      const d = T.URtoDF[urtodf * 18 + m], c = T.URFtoDLF[urftodlf * 18 + m], s = T.FRtoBR[frtobr * 18 + m], p = PARITY_MOVE[parity][m];
+      const h = dist2(d, c, s, p);
+      let j = k;
+      while (j > 0 && PH[o + j - 1] > h) { PH[o + j] = PH[o + j - 1]; PM[o + j] = PM[o + j - 1]; PC[o + j] = PC[o + j - 1]; PS[o + j] = PS[o + j - 1]; PP[o + j] = PP[o + j - 1]; PD[o + j] = PD[o + j - 1]; j--; }
+      PH[o + j] = h; PM[o + j] = m; PC[o + j] = c; PS[o + j] = s; PP[o + j] = p; PD[o + j] = d;
+    }
+    for (let k = 0; k < n; k++) {
+      path[depth] = PM[o + k];
+      if (phase2(depth + 1, togo - 1, PD[o + k], PC[o + k], PS[o + k], PP[o + k], (PM[o + k] / 3) | 0)) return true;
       if (stop || p2spent > cap) return false;
     }
     return false;
@@ -337,14 +348,17 @@ function refine(cube, bestLen, budget, cap, onFound) {
     const last = d1 === 0 ? 6 : (path[d1 - 1] / 3) | 0;
     const d2min = dist2(urtodf, urftodlf, frtobr, parity);
     if (d1 + d2min >= cur) return;
+    let c2 = 250;
     for (let d2 = d2min; d1 + d2 < cur; d2++) {
-      p2spent = 0;
+      p2spent = 0; cap = c2;
       if (phase2(d1, d2, urtodf, urftodlf, frtobr, parity, last)) {
         cur = d1 + d2;
+        hitD1 = d1;
         onFound(Array.from(path.subarray(0, cur)));
         return;
       }
       if (stop) return;
+      c2 = c2 * 6 > 30000 ? 30000 : c2 * 6;
     }
   }
 
@@ -355,8 +369,11 @@ function refine(cube, bestLen, budget, cap, onFound) {
     const next = NEXT1[last];
     // children in ascending order of dist1: joins that can finish short come first
     const n = next.length, off = depth * 18;
+    for (let k = 0; k < n; k++) CM[off + k] = next[k];
+    if (rot && depth === 0) { const r = rot % n; for (let k = 0; k < r; k++) CM[off + n + k] = CM[off + k]; for (let k = 0; k < n - r; k++) CM[off + k] = CM[off + r + k]; for (let k = 0; k < r; k++) CM[off + n - r + k] = CM[off + n + k]; }
+    if (seed) for (let k = n - 1; k > 0; k--) { const j = rnd() % (k + 1); const t = CM[off + k]; CM[off + k] = CM[off + j]; CM[off + j] = t; }
     for (let k = 0; k < n; k++) {
-      const m = next[k];
+      const m = CM[off + k];
       const f2 = T.flip[flip * 18 + m], t2 = T.twist[twist * 18 + m], s2 = (T.FRtoBR[slice * 24 * 18 + m] / 24) | 0;
       const h = dist1(f2, t2, s2);
       let j = k;
@@ -373,9 +390,10 @@ function refine(cube, bestLen, budget, cap, onFound) {
 
   const lb = dist1(flip0, twist0, slice0);
   while (!stop) {
-    const before = cur;
-    for (let d1 = lb; d1 < cur && !stop; d1++) { phase1(0, d1, flip0, twist0, slice0, 6); if (cur < before) break; }
+    const before = cur, from = startD1;
+    for (let d1 = from; d1 < cur && !stop; d1++) { phase1(0, d1, flip0, twist0, slice0, 6); if (cur < before) break; }
     if (cur === before) break;
+    startD1 = Math.max(lb, hitD1 - 1);
   }
   return spent;
 }
@@ -480,11 +498,14 @@ function solveCube(cube) {
     if (room < 400e3) break;
     const target = best.length - 1;
     let got = null;
-    dbg('target', search(cube, target, Math.floor(room * 0.5), target - 8, target - 6, cap, (mv) => { got = mv; }));
+    dbg('target', search(cube, target, Math.floor(room * (Number(process.env.TFRAC ?? 50) / 100)), target - Number(process.env.WLO ?? 8), target - Number(process.env.WHI ?? 6), cap, (mv) => { got = mv; }));
     if (got) take(got); else break;
   }
-  const room = share - used;
-  if (best && room > 500e3) dbg('refine', refine(cube, best.length, room, cap, take));
+  for (let pass = 0; pass < Number(process.env.PASSES ?? 1); pass++) {
+    const room = share - used;
+    if (!best || room < 300e3) break;
+    dbg('refine', refine(cube, best.length, Math.floor(room / (Number(process.env.PASSES ?? 1) - pass)), cap, take, 0, pass));
+  }
   if (!best) dbg('last', refine(cube, 23, Math.max(20e6, room), 800, take));
   pool.left -= used;
   pool.cubes--;
