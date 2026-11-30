@@ -166,12 +166,6 @@ const NEXT1 = Array.from({ length: 7 }, (_, last) => {
   for (const face of P1_FACES) if (last === 6 || (face !== last && face !== last - 3)) for (const p of P1_POW) out.push(face * 3 + p);
   return Int8Array.from(out);
 });
-// phase 1: static order chosen by dist1 at this node, no full sort
-const NEXT1_PLAIN = Array.from({ length: 7 }, (_, last) => {
-  const out = [];
-  for (let face = 0; face < 6; face++) if (last === 6 || (face !== last && face !== last - 3)) for (let p = 0; p < 3; p++) out.push(face * 3 + p);
-  return Int8Array.from(out);
-});
 const NEXT2 = Array.from({ length: 7 }, (_, last) => Int8Array.from(MOVES2.filter((m) => last === 6 || (((m / 3) | 0) !== last && ((m / 3) | 0) !== last - 3))));
 
 const T = {};
@@ -390,7 +384,7 @@ function refine(cube, bestLen, budget, capIn, onFound, seed = 0, rot = 0) {
     }
   }
 
-  const lb = dist1(flip0, twist0, slice0);
+  const lb = Math.max(dist1(flip0, twist0, slice0), Number(process.env.START ?? 0));
   while (!stop) {
     const before = cur, from = startD1;
     for (let d1 = from; d1 < cur && !stop; d1++) { phase1(0, d1, flip0, twist0, slice0, 6); if (cur < before) break; }
@@ -507,6 +501,7 @@ function solveCube(cube) {
     if (!best || room < 300e3) break;
     dbg('refine', refine(cube, best.length, Math.floor(room / (passes - pass)), cap, take, 0, pass));
   }
+  if (!best) seedGreedy(cube, 3e5, take);
   if (!best) dbg('last', refine(cube, 26, Math.max(30e6, share - used), 1e6, take));
   pool.left -= used;
   pool.cubes--;
