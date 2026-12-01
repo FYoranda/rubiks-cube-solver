@@ -35,7 +35,7 @@ two-phase solver) answers that instance, so nothing is left empty.
 
     clang --target=wasm32 -O3 -flto -nostdlib -Wl,--no-entry -Wl,--export-all \
           -Wl,--initial-memory=67108864 -Wl,-z,stack-size=1048576 \
-          -DCAP_S=1000 -DCAP_M=4000 -DNOSORT -DTOPN=99999 solver.c -o solver.wasm
+          -DCAP_S=1000 -DCAP_M=4000 -DNOSORT -DTOPN=99999 -DSLICES=8 solver.c -o solver.wasm
 
 `dev/test.mjs` is the local measuring harness (`node dev/test.mjs <nodes-per-cube>` on the kit's
 practice set); `dev/seq.mjs`, `dev/dbg.mjs` check short cases and coordinates.
