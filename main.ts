@@ -13,10 +13,10 @@ const name = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 
 // nodes per instance; the pool is shared, so an instance that stops early hands its leftovers on.
 // The per-instance floor keeps the last instances answered when the earlier ones run long.
-const TOTAL = Number(process.env.TOTAL ?? 210) * 1e6;
-const MIN_PER = Number(process.env.MIN ?? 21) * 1e6;
+const TOTAL = Number(process.env.TOTAL ?? 380) * 1e6;
+const MIN_PER = Number(process.env.MIN ?? 38) * 1e6;
 // no instance takes more than this, so one easy cube early on cannot starve the set's wall budget
-const MAX_PER = Number(process.env.MAX ?? 23) * 1e6;
+const MAX_PER = Number(process.env.MAX ?? 40) * 1e6;
 
 let fallback = null;
 try {
