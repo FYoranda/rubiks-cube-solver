@@ -828,7 +828,7 @@ int solveCube(void) {
         stop = 0;
         budget = nodes + (total - nodes) / (slices - k + 1);
         orderSeed = 2654435761u * (u32)(k + 1) + 12345u;
-        bestLen = 22;
+        bestLen = 18 + (k % 3);
         capStart = CAP_S; capMax = CAP_M;
         refine(&c, 0);
         if (bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
