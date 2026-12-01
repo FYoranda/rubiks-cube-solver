@@ -12,8 +12,8 @@ const FACES = ['U', 'R', 'F', 'D', 'L', 'B'];
 const name = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 
 // nodes per instance; the pool is shared, so an instance that stops early hands its leftovers on
-const TOTAL = Number(process.env.TOTAL ?? 300) * 1e6;
-const MIN_PER = Number(process.env.MIN ?? 25) * 1e6;
+const TOTAL = Number(process.env.TOTAL ?? 200) * 1e6;
+const MIN_PER = Number(process.env.MIN ?? 20) * 1e6;
 
 let fallback = null;
 try {
