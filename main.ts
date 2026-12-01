@@ -11,9 +11,12 @@ const O = process.env.MAKEFUN_OUTPUT_DIR ?? '/output';
 const FACES = ['U', 'R', 'F', 'D', 'L', 'B'];
 const name = (m) => FACES[(m / 3) | 0] + ['', '2', "'"][m % 3];
 
-// nodes per instance; the pool is shared, so an instance that stops early hands its leftovers on
-const TOTAL = Number(process.env.TOTAL ?? 300) * 1e6;
-const MIN_PER = Number(process.env.MIN ?? 30) * 1e6;
+// nodes per instance; the pool is shared, so an instance that stops early hands its leftovers on.
+// The per-instance floor keeps the last instances answered when the earlier ones run long.
+const TOTAL = Number(process.env.TOTAL ?? 800) * 1e6;
+const MIN_PER = Number(process.env.MIN ?? 60) * 1e6;
+// no instance takes more than this, so one easy cube early on cannot starve the set's wall budget
+const MAX_PER = Number(process.env.MAX ?? 140) * 1e6;
 
 let fallback = null;
 try {
@@ -63,7 +66,7 @@ for (const id of ids) {
   let moves = null;
 
   if (ex && facelets.length === 54) {
-    const share = Math.max(MIN_PER, Math.floor(pool.left / Math.max(1, pool.cubes)));
+    const share = Math.min(MAX_PER, Math.max(MIN_PER, Math.floor(pool.left / Math.max(1, pool.cubes))));
     const before = ex.totalNodeCount();
     moves = wasmSolve(facelets, share);
     if (process.env.DEBUG) console.error(id, 'wasm ->', moves ? moves.length : moves, 'nodes', ex.totalNodeCount() - before);

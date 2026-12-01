@@ -20,6 +20,25 @@ typedef int i32;
 
 #define MAX_P1 40
 #define MAX_P2 12
+#ifdef HOSTDBG
+int printf(const char*, ...);
+int dprintf(int, const char*, ...);
+extern void* stderr;
+#endif
+
+// phase-2 node caps per join candidate; overridable from the build line
+#ifndef CAP_S
+#define CAP_S 25000
+#endif
+#ifndef CAP_M
+#define CAP_M 3000000
+#endif
+#ifndef TOPN
+#define TOPN 256
+#endif
+#ifndef SLICES
+#define SLICES 5
+#endif
 
 static const char FACES[6] = {'U', 'R', 'F', 'D', 'L', 'B'};
 static const int CORNER_FACELET[8][3] = {
@@ -79,6 +98,10 @@ static int stop;
 static u8 path[64];
 static u8 CM[64 * MAX_P1], CH[64 * MAX_P1];
 static u16 CF[64 * MAX_P1], CT[64 * MAX_P1], CS[64 * MAX_P1];
+static int cTopN = TOPN;
+#ifndef HI_MAX
+#define HI_MAX 13
+#endif
 static u8 PM[64 * MAX_P2], PH[64 * MAX_P2];
 static u16 PF[64 * MAX_P2], PT[64 * MAX_P2], PS[64 * MAX_P2];
 static u8 PP[64 * MAX_P2];
@@ -338,6 +361,7 @@ static void bfsSliceFlip(void) {
     }
 }
 static void bfsSliceUrf(void) {
+    static const u8 p2m[10] = {0, 1, 2, 4, 7, 9, 10, 11, 13, 16};
     memset(sliceURF, 255, sizeof(sliceURF));
     sliceURF[0] = 0;
     u32 head = 0, tail = 1;
@@ -351,14 +375,17 @@ static void bfsSliceUrf(void) {
             u32 par = i & 1, q = i >> 1;
             u32 c = q / N_SLICE2, sl = q - c * N_SLICE2;
             const u16* cm = cPermM + c * 18;
-            for (int m = 0; m < 18; m++) {
-                u32 j = (((u32)cm[m] * N_SLICE2 + frM[sl * 18 + m]) << 1) + PARITY_MOVE[par][m];
+            const u16* sm = frM + sl * 18;
+            for (int k = 0; k < 10; k++) {
+                int m = p2m[k];
+                u32 j = (((u32)cm[m] * N_SLICE2 + sm[m] % N_SLICE2) << 1) + PARITY_MOVE[par][m];
                 if (sliceURF[j] == 255) { sliceURF[j] = d; bfsQ[tail++] = j; }
             }
         }
     }
 }
 static void bfsSliceUrdf(void) {
+    static const u8 p2m[10] = {0, 1, 2, 4, 7, 9, 10, 11, 13, 16};
     memset(sliceURDF, 255, sizeof(sliceURDF));
     sliceURDF[0] = 0;
     u32 head = 0, tail = 1;
@@ -372,8 +399,10 @@ static void bfsSliceUrdf(void) {
             u32 par = i & 1, q = i >> 1;
             u32 c = q / N_SLICE2, sl = q - c * N_SLICE2;
             const u16* cm = urdfM + c * 18;
-            for (int m = 0; m < 18; m++) {
-                u32 j = (((u32)cm[m] * N_SLICE2 + frM[sl * 18 + m]) << 1) + PARITY_MOVE[par][m];
+            const u16* sm = frM + sl * 18;
+            for (int k = 0; k < 10; k++) {
+                int m = p2m[k];
+                u32 j = (((u32)cm[m] * N_SLICE2 + sm[m] % N_SLICE2) << 1) + PARITY_MOVE[par][m];
                 if (sliceURDF[j] == 255) { sliceURDF[j] = d; bfsQ[tail++] = j; }
             }
         }
@@ -388,12 +417,13 @@ static int dist1(int flip, int twist, int slice) {
     return m > c ? m : c;
 }
 static int dist2(int urdf, int urf, int fr, int par) {
-#ifdef ONE_TABLE
+    int sl = fr % N_SLICE2;
     (void)urf;
-    return sliceURDF[(urdf * N_SLICE2 + fr) * 2 + par];
+#ifdef ONE_TABLE
+    return sliceURDF[(urdf * N_SLICE2 + sl) * 2 + par];
 #else
-    int a = sliceURDF[(urdf * N_SLICE2 + fr) * 2 + par];
-    int b = sliceURF[(urf * N_SLICE2 + fr) * 2 + par];
+    int a = sliceURDF[(urdf * N_SLICE2 + sl) * 2 + par];
+    int b = sliceURF[(urf * N_SLICE2 + sl) * 2 + par];
     return a > b ? a : b;
 #endif
 }
@@ -421,12 +451,33 @@ void initTables(void) {
         }
         NEXT2N[last] = (u8)n;
     }
+#ifdef HOSTDBG
+    dprintf(2, "t0\n");
+#endif
     buildMoveTables();
+#ifdef HOSTDBG
+    dprintf(2, "t1\n");
+#endif
     bfsTf();
+#ifdef HOSTDBG
+    dprintf(2, "t2\n");
+#endif
     bfsSliceTwist();
+#ifdef HOSTDBG
+    dprintf(2, "t3\n");
+#endif
     bfsSliceFlip();
+#ifdef HOSTDBG
+    dprintf(2, "t4\n");
+#endif
     bfsSliceUrf();
+#ifdef HOSTDBG
+    dprintf(2, "t5\n");
+#endif
     bfsSliceUrdf();
+#ifdef HOSTDBG
+    dprintf(2, "t6\n");
+#endif
 }
 
 // ------------------------------------------------------------------ parse
@@ -469,70 +520,18 @@ static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last)
 
 static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last);
 
-// phase-1 leaves are buffered, sorted by their phase-2 lower bound, and only the best are searched
-#ifndef BUFN
-#define BUFN 2048
-#endif
+// phase-1 leaves are completed immediately: the phase-2 distance is exact, so a leaf whose
+// d1 + dist2 fits the target is a guaranteed hit and its phase 2 is solved at that exact depth
 #ifndef TOPN
-#define TOPN 32
+#define TOPN 256
+#endif
+#ifndef SLICES
+#define SLICES 5
 #endif
 typedef struct { u16 urdf, urf, fr; u8 d1, lb2, par, mv[14]; } Cand;
-static Cand cbuf[BUFN];
-static int cnum;
-
-static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last);
 
 static int target, descend;
 static u32 orderSeed;
-
-static void flushBuf(void) {
-    if (cnum) { flushes++; flushed += cnum; }
-    for (int i = 1; i < cnum; i++) {
-        Cand t = cbuf[i];
-        int j = i - 1;
-        while (j >= 0 && (int)cbuf[j].d1 + cbuf[j].lb2 < (int)t.d1 + t.lb2) { cbuf[j + 1] = cbuf[j]; j--; }
-        cbuf[j + 1] = t;
-    }
-    int lim = cnum < TOPN ? cnum : TOPN;
-    for (int i = 0; i < lim; i++) {
-        Cand* c = &cbuf[i];
-        if (stop) break;
-        if (c->d1 + c->lb2 > target) { skips++; continue; }
-        tries++; slackSum += target - c->d1 - c->lb2;
-        for (int k = 0; k < c->d1; k++) path[k] = c->mv[k];
-        int last = c->d1 ? c->mv[c->d1 - 1] / 3 : 6;
-#ifdef EXACT
-        int d2lo = target - c->d1, d2hi = d2lo;
-        if (d2lo > 18) continue;
-#else
-        int d2lo = c->lb2, d2hi = target - c->d1;
-        if (d2hi > 18) d2hi = 18;
-#endif
-
-
-        int c2 = (int)capStart;
-        u32 joinSpent = 0, joinBudget = capMax;
-        for (int pass2 = 0; pass2 < 2; pass2++) {
-        int dl = pass2 == 0 ? d2hi : d2lo, dh = pass2 == 0 ? d2hi : d2hi - 1;
-        for (int d2 = dl; d2 <= dh; d2++) {
-            p2spent = 0; cap = (u32)c2;
-            if (p2(c->d1, d2, c->urdf, c->urf, c->fr, c->par, last)) {
-                bestLen = c->d1 + d2;
-                for (int k = 0; k < bestLen; k++) best[k] = path[k];
-                hitD1 = c->d1;
-                break;
-            }
-            if (stop) break;
-            joinSpent += p2spent;
-            if (joinSpent > joinBudget) break;
-            c2 = c2 * 2 > (int)capMax ? (int)capMax : c2 * 2;
-        }
-        if (stop || bestLen <= target) break;
-        }
-        if (bestLen <= target) break;
-    }
-    cnum = 0;
-}
 
 static void leafHit(int d1) {
     int urf = g_urf0, fr = g_fr0, par = g_par0, urul = g_urul0, ubdf = g_ubdf0;
@@ -546,12 +545,33 @@ static void leafHit(int d1) {
     int lb2 = dist2(urdf, urf, fr, par);
     leaves++;
     if (d1 + lb2 > target) return;
-    if (cnum >= BUFN) flushBuf();
-    if (stop) return;
-    Cand* c = &cbuf[cnum++];
-    c->urdf = (u16)urdf; c->urf = (u16)urf; c->fr = (u16)fr;
-    c->d1 = (u8)d1; c->lb2 = (u8)lb2; c->par = (u8)par;
-    for (int i = 0; i < d1; i++) c->mv[i] = path[i];
+    int last = d1 ? path[d1 - 1] / 3 : 6, hi2 = target - d1;
+    if (hi2 > 18) hi2 = 18;
+    // the cap follows the depth: an optimal phase 2 of d moves costs roughly 4^d nodes
+    u32 c2 = (u32)capStart;
+    if (lb2 > 8) {
+        int sh = lb2 - 8 > 6 ? 6 : lb2 - 8;
+        c2 = (u32)capStart << sh;
+        if (c2 > (u32)capMax) c2 = (u32)capMax;
+    }
+    u32 joinBudget = c2 * 3;
+    if (joinBudget < (u32)capMax) joinBudget = (u32)capMax;
+    u32 joinSpent = 0;
+    for (int d2 = lb2; d2 <= hi2; d2++) {
+        tries++;
+        p2spent = 0; cap = (u32)c2;
+        if (p2(d1, d2, urdf, urf, fr, par, last)) {
+            bestLen = d1 + d2;
+            for (int k = 0; k < bestLen; k++) best[k] = path[k];
+            hitD1 = d1;
+            stop = 1;
+            return;
+        }
+        if (stop) return;
+        joinSpent += p2spent;
+        if (joinSpent > joinBudget) return;
+        c2 = c2 * 2 > (u32)capMax ? (u32)capMax : c2 * 2;
+    }
 }
 
 static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last) {
@@ -575,6 +595,16 @@ static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last)
         }
         PH[off + j] = (u8)h; PM[off + j] = (u8)m; PF[off + j] = (u16)f2; PT[off + j] = (u16)u2; PS[off + j] = (u16)d2v; PP[off + j] = (u8)p2v;
     }
+#ifdef P2DBG
+    if (w == 0 && depth < 14) {
+        printf("DEAD d=%d togo=%d n=%d fr=%d/%d urf=%d urdf=%d par=%d last=%d |", depth, togo, n, (int)fr, (int)(fr%24), (int)urf, (int)urdf, (int)par, (int)last);
+        for (int k = 0; k < n; k++) {
+            int m = NEXT2[last][k];
+            printf(" %d:%d", m, (int)dist2(urdfM[urdf*18+m], cPermM[urf*18+m], frM[fr*18+m], PARITY_MOVE[par][m]));
+        }
+        printf("\n");
+    }
+#endif
     for (int k = 0; k < w; k++) {
         int m = PM[off + k];
         path[depth] = (u8)m;
@@ -658,12 +688,57 @@ static int refine(const Cube* c, int from) {
             hitD1 = d1;
             target = bestLen - 1;
             p1(0, d1, flip, twist, slice, 6);
-            flushBuf();
             if (bestLen < before) break;
         }
         start = bestLen < before && hitD1 - 1 > lb1 ? hitD1 - 1 : lb1;
     }
     return bestLen < before0;
+}
+
+
+// Look for any solution of at most T moves within `limit` nodes. Phase-1 depths are taken from the
+// ones that leave a short phase 2 (cheap first); every accepted join gets an exact-depth phase-2
+// search with a real cap, and the buffered joins are tried best bound first.
+#ifndef AIM_S
+#define AIM_S 300000u
+#endif
+#ifndef AIM_M
+#define AIM_M 3000000u
+#endif
+#ifndef AIM_TOP
+#define AIM_TOP 8
+#endif
+static u32 aimCalls, aimHits, aimDepths, aimTries;
+static int aim(const Cube* c, int T, u32 limit) {
+    if (T < 8) return 0;
+    aimCalls++;
+    budget = limit;
+    int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
+    int slice = fr / 24;
+    g_urf0 = getPerm(1, 0, 7, 0, 7, c); g_urul0 = getPerm(0, 0, 2, 0, 11, c); g_ubdf0 = getPerm(0, 3, 5, 0, 11, c);
+    g_fr0 = fr; g_par0 = cornerParity(c);
+    int lb1 = dist1(flip, twist, slice);
+    // the phase-1 depth must leave room for a phase 2 (never under 5) and may sit well above the
+    // phase-1 lower bound, so the range runs up to T-6 and down to T-11 or the bound
+    int lo = T - 11 > lb1 ? T - 11 : lb1;
+    int hi = T - 6 < HI_MAX ? T - 6 : HI_MAX;
+    if (lo > hi) lo = hi;
+    bestLen = T + 1;
+    target = T;
+    capStart = AIM_S; capMax = AIM_M;
+    // start where a phase 2 of about eight moves is left, then try deeper phase 1s and only then
+    // the shorter ones: the leaf filter (d1 + dist2 <= T) is the bottleneck, not the phase 2
+    int st = T - 8 < lo ? lo : (T - 8 > hi ? hi : T - 8);
+    for (int pass = 0; pass < 2 && !stop; pass++) {
+        int from = pass == 0 ? st : st - 1, to = pass == 0 ? hi : lo;
+        for (int d1 = from; pass == 0 ? d1 <= to : d1 >= to; d1 += pass == 0 ? 1 : -1) {
+            if (stop) break;
+            aimDepths++;
+            p1(0, d1, flip, twist, slice, 6);
+        }
+    }
+    if (bestLen <= T) aimHits++;
+    return bestLen <= T;
 }
 
 // Cheap seed: walk phase 1 downhill, then finish phase 2 optimally. Never runs out of validity on its own.
@@ -770,11 +845,82 @@ static int firstSolution(const Cube* c) {
     for (int d1 = from; d1 <= 13 && !stop; d1++) {
         target = bestLen - 1;
         p1(0, d1, flip, twist, slice, 6);
-        flushBuf();
         if (bestLen < 40) return 1;
     }
     return 0;
 }
+
+// Sampled joins: descend phase 1 by dist1 with a random tie-break and score every G1 child (and the
+// G1 end state) by d1 + exact phase-2 distance. Cheap: a walk costs a few hundred nodes, so a
+// portfolio of thousands of walks finds a far better join than one deep IDA* tree does.
+static u8 wPath[24], wBest[24];
+static int wLen, wBestLen, wUrdf, wUrf, wFr, wPar, wD1;
+
+static void walkScore(int d1, int flip, int twist, int fr, int urf, int urul, int ubdf, int par) {
+    if (flip || twist || fr / 24) return;
+    int urdf = mergeT[urul * N_UBDF + ubdf];
+    if (urdf == 0xFFFF) return;
+    int lb2 = dist2(urdf, urf, fr, par);
+    if (d1 + lb2 >= wBestLen) return;
+    wBestLen = d1 + lb2;
+    for (int i = 0; i < d1; i++) wBest[i] = wPath[i];
+    wUrdf = urdf; wUrf = urf; wFr = fr; wPar = par; wD1 = d1;
+}
+
+// solve the best sampled join at its exact phase-2 depth
+static int finishWalk(void) {
+    if (wBestLen >= 40) return 0;
+    int lb2 = wBestLen - wD1;
+    for (int i = 0; i < wD1; i++) path[i] = wBest[i];
+    int last = wD1 ? wBest[wD1 - 1] / 3 : 6;
+    cap = 4000000; p2spent = 0;
+    int ok = p2(wD1, lb2, wUrdf, wUrf, wFr, wPar, last);
+#ifdef HOSTDBG
+    printf("finish d1=%d lb2=%d urdf=%d ok=%d spent=%u stop=%d nodes=%u\n", wD1, lb2, wUrdf, ok, p2spent, stop, nodes);
+#endif
+    if (!ok) return 0;
+    bestLen = wBestLen;
+    for (int i = 0; i < bestLen; i++) best[i] = path[i];
+    return 1;
+}
+
+static int probeWalks(const Cube* c, int walks, int maxSteps) {
+    wBestLen = 99;
+    for (int n = 0; n < walks && !stop; n++) {
+        int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
+        int par = cornerParity(c), urf = getPerm(1, 0, 7, 0, 7, c);
+        int urul = getPerm(0, 0, 2, 0, 11, c), ubdf = getPerm(0, 3, 5, 0, 11, c);
+        int last = 6, d1 = 0;
+        while (d1 < maxSteps && !stop) {
+            if (dist1(flip, twist, fr / 24) == 0) { walkScore(d1, flip, twist, fr, urf, urul, ubdf, par); break; }
+            const u8* next = NEXT1[last];
+            int n2 = NEXT1N[last], bh = 99, cand[MAX_P1], nc = 0;
+            for (int k = 0; k < n2; k++) {
+                int m = next[k];
+                int f2 = flipM[flip * 18 + m], t2 = twistM[twist * 18 + m], r2 = frM[fr * 18 + m];
+                int u2 = cPermM[urf * 18 + m], a2 = urulM[urul * 18 + m], b2 = ubdfM[ubdf * 18 + m];
+                int p2v = PARITY_MOVE[par][m];
+                nodes++;
+                walkScore(d1 + 1, f2, t2, r2, u2, a2, b2, p2v);
+                int hh = dist1(f2, t2, r2 / 24);
+                if (hh < bh) { bh = hh; nc = 0; }
+                if (hh == bh && nc < MAX_P1) cand[nc++] = m;
+            }
+            if (!nc) return wBestLen;
+            int pick = (nc > 1 && (rnd() & 1)) ? cand[rnd() % nc] : cand[0];
+            wPath[d1++] = (u8)pick;
+            last = pick / 3;
+            flip = flipM[flip * 18 + pick]; twist = twistM[twist * 18 + pick]; fr = frM[fr * 18 + pick];
+            par = PARITY_MOVE[par][pick]; urf = cPermM[urf * 18 + pick];
+            urul = urulM[urul * 18 + pick]; ubdf = ubdfM[ubdf * 18 + pick];
+        }
+    }
+    return wBestLen;
+}
+
+#ifdef HOSTDBG
+int probeWalksTest(int n, int st) { Cube c; if (!parseFacelets(IN, &c)) return -1; nodes = 0; stop = 0; budget = 400000000u; int r = probeWalks(&c, n, st); return r * 1000 + (int)(nodes / 1000000); }
+#endif
 
 // Guaranteed fallback: plain two-phase, unbounded depth, no phase-2 caps.
 static void fallbackSolve(const Cube* c) {
@@ -801,17 +947,188 @@ static int cleanup(int len) {
     return out;
 }
 
+static int cubeEq(const Cube* a, const Cube* b) {
+    for (int i = 0; i < 8; i++) if (a->cp[i] != b->cp[i] || a->co[i] != b->co[i]) return 0;
+    for (int i = 0; i < 12; i++) if (a->ep[i] != b->ep[i] || a->eo[i] != b->eo[i]) return 0;
+    return 1;
+}
+
 static int verify(const Cube* start, const u8* mv, int len) {
     Cube c = *start;
     for (int i = 0; i < len; i++) turn(&c, mv[i]);
-    return isSolved(&c);
+    if (!isSolved(&c)) return 0;
+    // and backwards: the inverse list, replayed on solved, must rebuild the start state
+    Cube r = c;
+    for (int i = len; i-- > 0;) {
+        int m = mv[i], inv = m - m % 3 + (2 - m % 3);
+        turn(&r, inv);
+    }
+    return cubeEq(&r, start);
 }
+
+// ------------------------------------------------------------------ exact tail shave
+// A solution of length L is tightened by walking its prefixes: at cut k the state after k moves is
+// searched for a suffix of at most (L-k)-1 moves with a bounded optimal IDA*, pruned by dist1 plus,
+// once the slice is home, dist2. Any hit replaces the suffix, so L drops by one and the bound falls
+// with it. Inside the phase-2 subgroup the search is restricted to the ten phase-2 moves.
+static u16 SU[64 * MAX_P1], SA[64 * MAX_P1], SB[64 * MAX_P1];
+static u8 surTail[32];
+static u32 surCap, surSpent, shaveBudget, shaveSpent, shaveTries, shaveHits;
+static int surFound, surAbort;
+
+static int sufDFS(int depth, int togo, int flip, int twist, int fr, int urf, int urul, int ubdf, int par, int last, int g1) {
+    if (nodes >= budget) { stop = 1; return 0; }
+    nodes++;
+    if (++surSpent > surCap || ++shaveSpent > shaveBudget) { surAbort = 1; return 0; }
+    int slice = fr / 24, h;
+    if (g1) {
+        h = dist2(mergeT[urul * N_UBDF + ubdf], urf, fr, par);
+    } else {
+        h = dist1(flip, twist, slice);
+        if (slice == 0) {
+            int ud = mergeT[urul * N_UBDF + ubdf];
+            if (ud != 0xFFFF) { int h2 = dist2(ud, urf, fr, par); if (h2 > h) h = h2; }
+        }
+    }
+    if (h > togo) return 0;
+    if (togo == 0) {
+        if (h == 0) { surFound = 1; for (int i = 0; i < depth; i++) surTail[i] = path[i]; }
+        return 0;
+    }
+    const u8* next = g1 ? NEXT2[last] : NEXT1[last];
+    int n = g1 ? NEXT2N[last] : NEXT1N[last], off = depth * MAX_P1, w = 0;
+    for (int k = 0; k < n; k++) {
+        int m = next[k];
+        int f2 = flipM[flip * 18 + m], t2 = twistM[twist * 18 + m], r2 = frM[fr * 18 + m];
+        int u2 = cPermM[urf * 18 + m], p2v = PARITY_MOVE[par][m];
+        int a2 = urulM[urul * 18 + m], b2 = ubdfM[ubdf * 18 + m];
+        int hh;
+        if (g1) {
+            hh = dist2(mergeT[a2 * N_UBDF + b2], u2, r2, p2v);
+        } else {
+            hh = dist1(f2, t2, r2 / 24);
+            if (r2 / 24 == 0) {
+                int ud = mergeT[a2 * N_UBDF + b2];
+                if (ud != 0xFFFF) { int h3 = dist2(ud, u2, r2, p2v); if (h3 > hh) hh = h3; }
+            }
+        }
+        if (hh > togo - 1) continue;
+        int j = w++;
+        while (j > 0 && CH[off + j - 1] > hh) {
+            CH[off + j] = CH[off + j - 1]; CM[off + j] = CM[off + j - 1];
+            CF[off + j] = CF[off + j - 1]; CT[off + j] = CT[off + j - 1]; CS[off + j] = CS[off + j - 1];
+            SU[off + j] = SU[off + j - 1]; SA[off + j] = SA[off + j - 1]; SB[off + j] = SB[off + j - 1];
+            j--;
+        }
+        CH[off + j] = (u8)hh; CM[off + j] = (u8)m; CF[off + j] = (u16)f2; CT[off + j] = (u16)t2;
+        CS[off + j] = (u16)r2; SU[off + j] = (u16)u2; SA[off + j] = (u16)a2; SB[off + j] = (u16)b2;
+    }
+    for (int k = 0; k < w && !surFound; k++) {
+        if (stop) return 0;
+        int m = CM[off + k];
+        path[depth] = (u8)m;
+        sufDFS(depth + 1, togo - 1, CF[off + k], CT[off + k], CS[off + k], SU[off + k], SA[off + k], SB[off + k], PARITY_MOVE[par][m], m / 3, g1);
+    }
+    return 0;
+}
+
+// one cut: search the suffix of (L-k-1) moves. Returns 1 and rewrites best[] on a hit.
+static int shaveAt(const Cube* start, int k, int L) {
+    Cube c = *start;
+    for (int i = 0; i < k; i++) turn(&c, best[i]);
+    int flip = getFlip(&c), twist = getTwist(&c), fr = getPerm(0, 8, 11, 1, 11, &c);
+    int slice = fr / 24;
+    int g1 = (flip == 0 && twist == 0 && slice == 0);
+    int togo = L - k - 1;
+    if (togo < 1 || togo > 20) return 0;
+    // in the phase-2 region the distance is exact, so the cut is a guaranteed win when
+    // k + dist2 beats L: search that exact depth instead of the slack depth L-k-1
+    int urdf = -1;
+    if (g1) {
+        urdf = mergeT[getPerm(0, 0, 2, 0, 11, &c) * N_UBDF + getPerm(0, 3, 5, 0, 11, &c)];
+        if (urdf != 0xFFFF) {
+            int lb2 = dist2(urdf, getPerm(1, 0, 7, 0, 7, &c), fr, cornerParity(&c));
+            if (k + lb2 > L - 1) return 0;
+            if (k + lb2 < togo + k) togo = lb2;
+        }
+    }
+    if (shaveBudget - shaveSpent < 2000) return 0;
+#ifndef SUR_G1
+#define SUR_G1 800000u
+#endif
+#ifndef SUR_ANY
+#define SUR_ANY 800000u
+#endif
+    surCap = g1 ? SUR_G1 : SUR_ANY;
+    if (surCap > shaveBudget - shaveSpent) surCap = shaveBudget - shaveSpent;
+    surSpent = 0; surFound = 0; surAbort = 0; shaveTries++;
+    sufDFS(0, togo, flip, twist, fr, getPerm(1, 0, 7, 0, 7, &c), getPerm(0, 0, 2, 0, 11, &c),
+           getPerm(0, 3, 5, 0, 11, &c), cornerParity(&c), k ? best[k - 1] / 3 : 6, g1);
+    if (!surFound) return 0;
+    shaveHits++;
+    for (int i = 0; i < togo; i++) best[k + i] = surTail[i];
+    bestLen = k + togo;
+    return 1;
+}
+
+// tighten the current best solution: the phase-2 region is searched optimally cut by cut, and the four
+// phase-1 moves in front of the join are re-cut with the full move set. Every hit is replayed.
+static int shave(const Cube* start) {
+    int improved = 0;
+    while (!stop && bestLen > 2 && shaveSpent < shaveBudget && nodes < budget) {
+    int L = bestLen, join = L;
+        for (int i = L - 1; i > 0; i--) {
+            if (EVEN[best[i]] == 255) break;
+            join = i;
+        }
+        int got = 0;
+        int lo = join - 6 > 0 ? join - 6 : 0;
+        for (int k = L - 2; k >= lo; k--) {
+            if (stop || nodes >= budget || shaveSpent >= shaveBudget) break;
+            if (shaveAt(start, k, L)) { got = 1; break; }
+        }
+        if (!got) break;
+        int nl = cleanup(bestLen);
+        if (!verify(start, best, nl)) return -1;
+        bestLen = nl;
+        improved = 1;
+    }
+    return improved;
+}
+
 
 char* inbuf(void) { return IN; }
 u8* outPtr(void) { return best; }
+int verifyPath(const char* f, const u8* mv, int len) {
+    Cube c;
+    if (!parseFacelets(f, &c)) return 0;
+    return verify(&c, mv, len);
+}
 
 static u8 bestSaved[64];
 static int bestSavedLen = 99;
+static u8 trace[200];
+static int seedLen;
+static int traceN;
+u8* tracePtr(void) { return trace; }
+int traceCount(void) { return traceN; }
+
+#ifdef HOSTDBG
+// harness entry: aim at T from the cube in IN, print what it found
+int aimFrom(int T, u32 limit) {
+    Cube c;
+    if (!parseFacelets(IN, &c)) return -1;
+    nodes = 0; stop = 0; budget = limit; bestLen = T + 1;
+    int got = aim(&c, T, limit);
+    printf("aim %d -> got %d len %d nodes %u\n", T, got, (int)bestLen, nodes);
+    if (got) {
+        printf("  moves:");
+        for (int i = 0; i < bestLen; i++) printf(" %c%c", FACES[best[i] / 3], " 2'"[best[i] % 3 ? best[i] % 3 : 0]);
+        printf("\n  verify %d\n", verifyPath(IN, best, bestLen));
+    }
+    return bestLen;
+}
+#endif
 
 int solveCube(void) {
     Cube c;
@@ -820,11 +1137,16 @@ int solveCube(void) {
     u32 total = budget;
     nodes = 0; stop = 0; p2spent = 0; bestSavedLen = 99;
     bestLen = 40;
-    u32 seed = total / 2 > 8000000 ? 8000000 : total / 2;
+    u32 seed = total / 8 > 12000000 ? 12000000 : total / 8;
     budget = seed;
-    int found = greedy(&c) ? 1 : 0;
+    int found = 0;
+    seedLen = 99;
     rsState = 0x9e3779b9u;
-    for (int k = 0; k < 48 && !found && !stop; k++) if (greedyRandom(&c, 15)) found = 1;
+#ifndef WALKS
+#define WALKS 6000
+#endif
+    if (probeWalks(&c, WALKS, 14) < 40) found = finishWalk();
+    for (int k = 0; k < 24 && !found && !stop; k++) if (greedyRandom(&c, 15)) found = 1;
     stop = 0;
 #ifndef T0
 #define T0 22
@@ -835,28 +1157,52 @@ int solveCube(void) {
         found = firstSolution(&c);
     }
     if (!found) return -2;
+    seedLen = bestLen;
+    stop = 0;
     if (bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
 
-    // independent orderings over the rest of the budget: diversity beats one long descent
-#ifndef SLICES
-#define SLICES 5
-#endif
-    int slices = SLICES;
-    for (int k = 0; k < slices && !stop; k++) {
+    // main loop: tighten the tail exactly, then aim a move under the best total; both stages only
+    // ever shorten, and a target that stops paying is retried under another phase-1 ordering
+    int stale = 0;
+    while (!stop && bestSavedLen > 3 && nodes + 2000000 < total) {
         stop = 0;
-        budget = nodes + (total - nodes) / (slices - k + 1);
-        orderSeed = 2654435761u * (u32)(k + 1) + 12345u;
-        bestLen = 18 + (k % 3);
-        capStart = CAP_S; capMax = CAP_M;
-        if (refine(&c, 0) && bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
+        u32 left = total - nodes, slice = left / 2;
+        if (slice < 2000000) slice = left;
+        int before = bestSavedLen;
+        int got = 0;
+        if (nodes + slice < total) {
+            orderSeed = 2654435761u * (u32)(stale + 1) + 12345u;
+            bestLen = bestSavedLen;
+            memcpy(best, bestSaved, bestLen);
+            // every fourth stale round aim at the current length instead: a fresh join of the same
+            // length is shave fodder, and stale rounds are cheap once a target is exhausted
+            int tt = (stale % 4 == 3) ? bestSavedLen : bestSavedLen - 1;
+            got = aim(&c, tt, nodes + slice);
+            if (got && bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); got = 1; }
+            else got = 0;
+            budget = total;
+            if (got && bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
+            orderSeed = 0;
+        }
+        stop = 0;
+        bestLen = bestSavedLen;
+        memcpy(best, bestSaved, bestLen);
+        shaveBudget = (total - nodes) / 2; shaveSpent = 0;
+        int r = shave(&c);
+        if (r < 0) { bestLen = before; memcpy(best, bestSaved, bestLen); }
+        else if (bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
+        stop = 0;
+        if (traceN < 190) trace[traceN++] = (u8)bestSavedLen;
+        stale = (bestSavedLen < before || got) ? 0 : stale + 1;
+        if (stale >= 12) break;
     }
-    orderSeed = 0;
+    stop = 0; budget = total;
     bestLen = bestSavedLen;
     memcpy(best, bestSaved, bestLen);
-    stop = 0; budget = total;
     bestLen = cleanup(bestLen);
     if (!verify(&c, best, bestLen)) return -3;
     capStart = CAP_S * 2; capMax = CAP_M * 2;
+    budget = nodes + 6000000 < total ? nodes + 6000000 : total;
     refine(&c, 0);
     bestLen = cleanup(bestLen);
     if (!verify(&c, best, bestLen)) return -4;
@@ -880,6 +1226,17 @@ int dbgStep(int k) {
         case 6: { int urdf = mergeT[getPerm(0,0,2,0,11,&c) * N_UBDF + getPerm(0,3,5,0,11,&c)]; return dist2(urdf, getPerm(1,0,5,0,7,&c), fr, cornerParity(&c)); }
         case 7: return getPerm(0, 0, 2, 0, 11, &c);
         case 8: return getPerm(0, 3, 5, 0, 11, &c);
+        case 9: return (int)shaveTries;
+        case 10: return (int)shaveHits;
+        case 11: return (int)aimCalls;
+        case 12: return (int)aimHits;
+        case 13: return (int)aimDepths;
+        case 14: return (int)tries;
+        case 15: return (int)leaves;
+        case 18: return seedLen;
+        case 19: return wBestLen;
+        case 16: return (int)(totalNodes & 0);
+        case 17: return 0;
     }
     return -1;
 }
