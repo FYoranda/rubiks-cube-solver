@@ -1,27 +1,40 @@
 # Rubik's cube solver — two-phase, half-turn metric
 
-`solution.txt` per instance, written by `main.ts` (Node 22, plain JavaScript, no dependencies).
+`solution.txt` per instance, written by `main.ts` (Node 22). The search itself is C compiled to
+WebAssembly (`solver.c` -> `solver.wasm`), driven from `main.ts`.
 
     MAKEFUN_INPUT_DIR=practice/input MAKEFUN_OUTPUT_DIR=/tmp/out node main.ts
 
 ## How it works
 
-Herbert Kociemba's two-phase algorithm on the cubie model (corner/edge permutation and orientation),
-with its own tables: corner twist, edge flip, the FR-to-BR slice, and the phase-2 coordinates, each
-built once at startup by breadth-first search — nothing is read from disk, so every run builds the
-same tables.
+Herbert Kociemba's two-phase algorithm on the packed cubie model (corner/edge permutation and
+orientation), with its own tables: corner twist, edge flip, the FR-to-BR slice, and the phase-2
+coordinates, each built once at startup by breadth-first search inside the wasm — nothing is read
+from disk, so every run builds the same tables.
 
 Phase 1 is an IDA* into the subgroup `<U, D, R2, F2, L2, B2>` with three admissible pruning tables
-(twist×flip, slice×twist, slice×flip), children ordered by their remaining distance; every endpoint
-runs a phase-2 IDA* with its own two pruning tables and a fixed cap on the nodes one endpoint may
-spend, ascending from its lower bound, so a bad endpoint fails fast and the sweep moves on. The
-shortest solution found is kept, then every adjacent pair of same-face moves is merged.
+(twist×flip, slice×twist, slice×flip); every phase-1 endpoint is a candidate, its phase-2 lower bound
+is computed, and candidates are buffered and sorted so only the most promising ones run a phase-2
+IDA* (with its own two pruning tables and a node cap per endpoint, ascending from the lower bound).
+Repeated one-move target searches shorten the best solution; same-face pairs are merged
+(`X X'` gone, `X X X -> X'`), and every answer is replayed on the cube model before it is written.
 
 The search is bounded by nodes, never by the clock: the set's node pool is shared out one cube at a
 time, and what a cube leaves unspent goes to the cubes after it. Two runs answer byte for byte alike.
 
-If a search fails, a slower retry with larger caps runs; a solution is replayed before it is written,
-and a cube that is already solved gets an empty answer.
+If wasm cannot be loaded, or an instance ever comes out unanswered, `fallback.mjs` (the earlier JS
+two-phase solver) answers that instance, so nothing is left empty.
+
+## Build
+
+`clang 18` + `wasm-ld`, no libc, no malloc (static arena in linear memory):
+
+    clang --target=wasm32 -O3 -flto -nostdlib -Wl,--no-entry -Wl,--export-all \
+          -Wl,--initial-memory=67108864 -Wl,-z,stack-size=1048576 \
+          -DCAP_S=1000 -DCAP_M=4000 -DNOSORT -DTOPN=99999 solver.c -o solver.wasm
+
+`dev/test.mjs` is the local measuring harness (`node dev/test.mjs <nodes-per-cube>` on the kit's
+practice set); `dev/seq.mjs`, `dev/dbg.mjs` check short cases and coordinates.
 
 ## Licence
 
