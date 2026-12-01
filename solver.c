@@ -13,6 +13,7 @@ typedef int i32;
 #define N_SLICE2 24
 #define N_FR 11880
 #define N_URF 20160
+#define N_CPERM 40320
 #define N_URDF 20160
 #define N_URUL 1320
 #define N_UBDF 1320
@@ -50,13 +51,13 @@ static const Cube BASIC[6] = {
 static u8 tf[N_FLIP * N_TWIST];
 static u8 sliceTwist[N_TWIST * N_SLICE1];
 static u8 sliceFlip[N_FLIP * N_SLICE1];
-static u8 sliceURF[N_URF * N_SLICE2 * 2];
+static u8 sliceURF[N_CPERM * N_SLICE2 * 2];
 static u8 sliceURDF[N_URDF * N_SLICE2 * 2];
 
 static u16 twistM[N_TWIST * 18];
 static u16 flipM[N_FLIP * 18];
 static u16 frM[N_FR * 18];
-static u16 urfM[N_URF * 18];
+static u16 cPermM[N_CPERM * 18];
 static u16 urdfM[N_URDF * 18];
 static u16 urulM[N_URUL * 18];
 static u16 ubdfM[N_UBDF * 18];
@@ -221,7 +222,7 @@ static void buildMoveTable16(u16* table, int size, int corners, int which, int n
                 case 0: v = getTwist(&c); break;
                 case 1: v = getFlip(&c); break;
                 case 2: v = getPerm(0, 8, 11, 1, 11, &c); break;
-                case 3: v = getPerm(1, 0, 5, 0, 7, &c); break;
+                case 3: v = getPerm(1, 0, 7, 0, 7, &c); break;
                 case 4: v = getPerm(0, 0, 5, 0, 7, &c); break;
                 case 5: v = getPerm(0, 0, 2, 0, 11, &c); break;
                 default: v = getPerm(0, 3, 5, 0, 11, &c); break;
@@ -232,6 +233,21 @@ static void buildMoveTable16(u16* table, int size, int corners, int which, int n
     }
 }
 
+// the phase-2 corner coordinate is the whole corner permutation: only that way does a zero phase-2
+// lower bound mean the cube is actually solved (DL/DB against corners 6,7 would be ambiguous)
+static void buildCornerPermMoves(void) {
+    Cube c;
+    for (int i = 0; i < N_CPERM; i++) {
+        setPerm(1, 0, 7, 0, 7, &c, i);
+        for (int k = 0; k < 18; k++) {
+            const Cube* f = &BASIC[k / 3];
+            for (int q = 0; q <= k % 3; q++) cornerMultiply(&c, f);
+            cPermM[i * 18 + k] = (u16)getPerm(1, 0, 7, 0, 7, &c);
+            for (int q = k % 3; q < 3; q++) cornerMultiply(&c, f);
+        }
+    }
+}
+static void initOpt(void) {}
 static void buildMoveTables(void) {
     static const u8 all18[18] = {0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17};
     static const u8 even10[10] = {0, 1, 2, 4, 7, 9, 10, 11, 13, 16};
@@ -240,7 +256,7 @@ static void buildMoveTables(void) {
     buildMoveTable16(frM, N_FR, 0, 2, 18, all18);
     buildMoveTable16(urulM, N_URUL, 0, 5, 18, all18);
     buildMoveTable16(ubdfM, N_UBDF, 0, 6, 18, all18);
-    buildMoveTable16(urfM, N_URF, 1, 3, 18, all18);
+    buildCornerPermMoves();
     buildMoveTable16(urdfM, N_URDF, 0, 4, 18, all18);
     Cube a, b;
     for (int x = 0; x < N_URUL; x++) {
@@ -334,7 +350,7 @@ static void bfsSliceUrf(void) {
             u32 i = bfsQ[head];
             u32 par = i & 1, q = i >> 1;
             u32 c = q / N_SLICE2, sl = q - c * N_SLICE2;
-            const u16* cm = urfM + c * 18;
+            const u16* cm = cPermM + c * 18;
             for (int m = 0; m < 18; m++) {
                 u32 j = (((u32)cm[m] * N_SLICE2 + frM[sl * 18 + m]) << 1) + PARITY_MOVE[par][m];
                 if (sliceURF[j] == 255) { sliceURF[j] = d; bfsQ[tail++] = j; }
@@ -522,7 +538,7 @@ static void leafHit(int d1) {
     int urf = g_urf0, fr = g_fr0, par = g_par0, urul = g_urul0, ubdf = g_ubdf0;
     for (int i = 0; i < d1; i++) {
         int m = path[i];
-        urf = urfM[urf * 18 + m]; fr = frM[fr * 18 + m];
+        urf = cPermM[urf * 18 + m]; fr = frM[fr * 18 + m];
         par = PARITY_MOVE[par][m]; urul = urulM[urul * 18 + m]; ubdf = ubdfM[ubdf * 18 + m];
     }
     int urdf = mergeT[urul * N_UBDF + ubdf];
@@ -548,7 +564,7 @@ static int p2(int depth, int togo, int urdf, int urf, int fr, int par, int last)
     int n = NEXT2N[last], off = depth * MAX_P2, w = 0;
     for (int k = 0; k < n; k++) {
         int m = next[k];
-        int f2 = frM[fr * 18 + m], u2 = urfM[urf * 18 + m], d2v = urdfM[urdf * 18 + m], p2v = PARITY_MOVE[par][m];
+        int f2 = frM[fr * 18 + m], u2 = cPermM[urf * 18 + m], d2v = urdfM[urdf * 18 + m], p2v = PARITY_MOVE[par][m];
         int h = dist2(d2v, u2, f2, p2v);
         if (h > togo - 1) continue;
         int j = w++;
@@ -617,12 +633,12 @@ static int p1(int depth, int togo, int flip, int twist, int slice, int last) {
 }
 
 // Searching for any solution shorter than bestLen; deeper phase-1 on every improvement.
-static void refine(const Cube* c, int from) {
+static int refine(const Cube* c, int from) {
     int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
     int slice = fr / 24, par = cornerParity(c);
-    g_urf0 = getPerm(1, 0, 5, 0, 7, c); g_urul0 = getPerm(0, 0, 2, 0, 11, c); g_ubdf0 = getPerm(0, 3, 5, 0, 11, c);
+    g_urf0 = getPerm(1, 0, 7, 0, 7, c); g_urul0 = getPerm(0, 0, 2, 0, 11, c); g_ubdf0 = getPerm(0, 3, 5, 0, 11, c);
     g_fr0 = fr; g_par0 = par;
-    int lb1 = dist1(flip, twist, slice), start = from;
+    int lb1 = dist1(flip, twist, slice), start = from, before0 = bestLen;
     while (!stop) {
         int before = bestLen;
 #ifndef HI
@@ -647,13 +663,14 @@ static void refine(const Cube* c, int from) {
         }
         start = bestLen < before && hitD1 - 1 > lb1 ? hitD1 - 1 : lb1;
     }
+    return bestLen < before0;
 }
 
 // Cheap seed: walk phase 1 downhill, then finish phase 2 optimally. Never runs out of validity on its own.
 static int greedy(const Cube* c) {
     int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
     int slice = fr / 24, last = 6, d1 = 0;
-    int par = cornerParity(c), urf = getPerm(1, 0, 5, 0, 7, c), urul = getPerm(0, 0, 2, 0, 11, c), ubdf = getPerm(0, 3, 5, 0, 11, c);
+    int par = cornerParity(c), urf = getPerm(1, 0, 7, 0, 7, c), urul = getPerm(0, 0, 2, 0, 11, c), ubdf = getPerm(0, 3, 5, 0, 11, c);
     while (d1 < 15 && dist1(flip, twist, slice) > 0) {
         const u8* next = NEXT1[last];
         int n = NEXT1N[last], bm = -1, bh = 99, bf = 0, bt = 0, bs = 0;
@@ -666,7 +683,7 @@ static int greedy(const Cube* c) {
         if (bm < 0) return 0;
         path[d1++] = (u8)bm; last = bm / 3; flip = bf; twist = bt; slice = bs;
         int m = bm, e = EVEN[m];
-        urf = urfM[urf * 18 + m]; fr = frM[fr * 18 + m];
+        urf = cPermM[urf * 18 + m]; fr = frM[fr * 18 + m];
         par = PARITY_MOVE[par][m]; urul = urulM[urul * 18 + m]; ubdf = ubdfM[ubdf * 18 + m];
     }
     walkTry++;
@@ -694,7 +711,7 @@ static u32 rnd(void) { rsState ^= rsState << 13; rsState ^= rsState >> 17; rsSta
 static int greedyRandom(const Cube* c, int maxSteps) {
     int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
     int slice = fr / 24, last = 6, d1 = 0;
-    int par = cornerParity(c), urf = getPerm(1, 0, 5, 0, 7, c), urul = getPerm(0, 0, 2, 0, 11, c), ubdf = getPerm(0, 3, 5, 0, 11, c);
+    int par = cornerParity(c), urf = getPerm(1, 0, 7, 0, 7, c), urul = getPerm(0, 0, 2, 0, 11, c), ubdf = getPerm(0, 3, 5, 0, 11, c);
     while (d1 < maxSteps) {
         int h0 = dist1(flip, twist, slice);
         if (h0 == 0) break;
@@ -714,7 +731,7 @@ static int greedyRandom(const Cube* c, int maxSteps) {
         int m = cand[0], e = EVEN[m];
         path[d1++] = (u8)m; last = m / 3;
         flip = flipM[flip * 18 + m]; twist = twistM[twist * 18 + m]; slice = frM[slice * 24 * 18 + m] / 24;
-        urf = urfM[urf * 18 + m]; fr = frM[fr * 18 + m];
+        urf = cPermM[urf * 18 + m]; fr = frM[fr * 18 + m];
         par = PARITY_MOVE[par][m]; urul = urulM[urul * 18 + m]; ubdf = ubdfM[ubdf * 18 + m];
         (void)e;
     }
@@ -746,7 +763,7 @@ static int greedyRandom(const Cube* c, int maxSteps) {
 static int firstSolution(const Cube* c) {
     int flip = getFlip(c), twist = getTwist(c), fr = getPerm(0, 8, 11, 1, 11, c);
     int slice = fr / 24, par = cornerParity(c);
-    g_urf0 = getPerm(1, 0, 5, 0, 7, c); g_urul0 = getPerm(0, 0, 2, 0, 11, c); g_ubdf0 = getPerm(0, 3, 5, 0, 11, c);
+    g_urf0 = getPerm(1, 0, 7, 0, 7, c); g_urul0 = getPerm(0, 0, 2, 0, 11, c); g_ubdf0 = getPerm(0, 3, 5, 0, 11, c);
     g_fr0 = fr; g_par0 = par;
     int lb1 = dist1(flip, twist, slice);
     int from = lb1 + 3 > 9 ? lb1 + 3 : 9;
@@ -807,11 +824,12 @@ int solveCube(void) {
     budget = seed;
     int found = greedy(&c) ? 1 : 0;
     rsState = 0x9e3779b9u;
-    for (int k = 0; k < 48 && !found; k++) if (greedyRandom(&c, 15)) found = 1;
+    for (int k = 0; k < 48 && !found && !stop; k++) if (greedyRandom(&c, 15)) found = 1;
+    stop = 0;
 #ifndef T0
 #define T0 22
 #endif
-    for (int t = T0; !found && t <= 30; t += (t < 22 ? 1 : 4)) { bestLen = t; refine(&c, 0); if (bestLen < t) found = 1; }
+    for (int t = T0; !found && t <= 30; t += (t < 22 ? 1 : 4)) { bestLen = t; if (refine(&c, 0) && bestLen < t) found = 1; }
     if (!found) {
         stop = 0; budget = total; bestLen = 40; capStart = CAP_S * 4; capMax = CAP_M * 3;
         found = firstSolution(&c);
@@ -830,8 +848,7 @@ int solveCube(void) {
         orderSeed = 2654435761u * (u32)(k + 1) + 12345u;
         bestLen = 18 + (k % 3);
         capStart = CAP_S; capMax = CAP_M;
-        refine(&c, 0);
-        if (bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
+        if (refine(&c, 0) && bestLen < bestSavedLen) { bestSavedLen = bestLen; memcpy(bestSaved, best, bestLen); }
     }
     orderSeed = 0;
     bestLen = bestSavedLen;
@@ -857,7 +874,7 @@ int dbgStep(int k) {
         case 0: return getFlip(&c);
         case 1: return getTwist(&c);
         case 2: return fr;
-        case 3: return getPerm(1, 0, 5, 0, 7, &c);
+        case 3: return getPerm(1, 0, 7, 0, 7, &c);
         case 4: { int a = getPerm(0, 0, 2, 0, 11, &c); int b = getPerm(0, 3, 5, 0, 11, &c); return mergeT[a * N_UBDF + b]; }
         case 5: return dist1(getFlip(&c), getTwist(&c), fr / 24);
         case 6: { int urdf = mergeT[getPerm(0,0,2,0,11,&c) * N_UBDF + getPerm(0,3,5,0,11,&c)]; return dist2(urdf, getPerm(1,0,5,0,7,&c), fr, cornerParity(&c)); }

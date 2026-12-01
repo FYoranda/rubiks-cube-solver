@@ -12,6 +12,10 @@ orientation), with its own tables: corner twist, edge flip, the FR-to-BR slice, 
 coordinates, each built once at startup by breadth-first search inside the wasm — nothing is read
 from disk, so every run builds the same tables.
 
+The phase-2 corner coordinate is the *whole* corner permutation, not a six-corner window: only that
+way does a zero phase-2 lower bound mean the cube is actually solved, since the last two corners and
+the last two edges would otherwise be ambiguous against each other.
+
 Phase 1 is an IDA* into the subgroup `<U, D, R2, F2, L2, B2>` with three admissible pruning tables
 (twist×flip, slice×twist, slice×flip); every phase-1 endpoint is a candidate, its phase-2 lower bound
 is computed, and candidates are buffered and sorted so only the most promising ones run a phase-2
